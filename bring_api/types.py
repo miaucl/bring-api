@@ -449,3 +449,62 @@ class BringInspirationFiltersResponse(BaseModel):
     """Bring inspiration filters response."""
 
     filters: list[InspirationFilter]
+
+
+class BringPushMessageType(StrEnum):
+    """Type of a push message sent to a Home Assistant installation."""
+
+    LIST_CHANGED = "LIST_CHANGED"
+    USER_NOTIFICATION = "USER_NOTIFICATION"
+
+
+class BringPushState(StrEnum):
+    """State of the push connection.
+
+    DISABLED: Push is not enabled for the user, poll instead.
+    CONNECTED: Subscribed to push messages.
+    DISCONNECTED: Not connected (yet), connecting or waiting to reconnect, poll meanwhile.
+    """
+
+    DISABLED = "DISABLED"
+    CONNECTED = "CONNECTED"
+    DISCONNECTED = "DISCONNECTED"
+
+
+@dataclass(kw_only=True)
+class BringPushConfigResponse(DataClassORJSONMixin):
+    """Push connection settings of a Home Assistant installation.
+
+    All fields except `enabled` are only set while push is enabled for the user.
+    """
+
+    enabled: bool
+    endpoint: str | None = None
+    authorizerName: str | None = None
+    clientId: str | None = None
+    topicFilter: str | None = None
+    token: str | None = None
+    expiresAt: datetime | None = None
+
+
+@dataclass(kw_only=True)
+class BringPushMessage(DataClassORJSONMixin):
+    """A push message concerning a list."""
+
+    listUuid: str
+
+
+@dataclass(kw_only=True)
+class BringListChangedMessage(BringPushMessage):
+    """Items on a list were added, completed, removed or changed."""
+
+
+@dataclass(kw_only=True)
+class BringUserNotificationMessage(BringPushMessage):
+    """A list member sent a notification to the other members of a list."""
+
+    notificationType: BringNotificationType
+    senderPublicUuid: str
+    senderName: str | None = None
+    listName: str | None = None
+    arguments: list[str] = field(default_factory=list)

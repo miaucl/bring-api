@@ -4,6 +4,7 @@ from typing import Any
 
 from aioresponses import aioresponses
 import pytest
+from yarl import URL
 
 from bring_api import Bring, BringItem, BringItemOperation
 
@@ -471,3 +472,56 @@ async def test_batch_update_list_multiple_items(
         headers=DEFAULT_HEADERS,
         json=payload,
     )
+
+
+async def test_batch_update_list_sender(
+    bring: Bring,
+    mocked: aioresponses,
+) -> None:
+    """Test batch_update_list passes the sender."""
+    await bring.login()
+    await bring.batch_update_list(
+        UUID,
+        BringItem(itemId="item", spec="", uuid="uuid"),
+        BringItemOperation.ADD,
+        sender="installation-id",
+    )
+
+    mocked.assert_called_with(
+        f"https://api.getbring.com/rest/v2/bringlists/{UUID}/items",
+        method="PUT",
+        headers=DEFAULT_HEADERS,
+        json={
+            "changes": [
+                {
+                    "accuracy": "0.0",
+                    "altitude": "0.0",
+                    "latitude": "0.0",
+                    "longitude": "0.0",
+                    "itemId": "item",
+                    "spec": "",
+                    "uuid": "uuid",
+                    "operation": "TO_PURCHASE",
+                }
+            ],
+            "sender": "installation-id",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "method", ["save_item", "update_item", "remove_item", "complete_item"]
+)
+async def test_item_methods_pass_sender(
+    bring: Bring,
+    mocked: aioresponses,
+    method: str,
+) -> None:
+    """Test the single item methods pass the sender on."""
+    await bring.login()
+    await getattr(bring, method)(UUID, "item", sender="installation-id")
+
+    request = mocked.requests[
+        ("PUT", URL(f"https://api.getbring.com/rest/v2/bringlists/{UUID}/items"))
+    ][-1]
+    assert request.kwargs["json"]["sender"] == "installation-id"
