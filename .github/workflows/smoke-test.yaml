@@ -7,6 +7,9 @@ on:
   schedule:
     - cron: '0 23 * * 0' # Run every Sunday at 23:00 PM
   workflow_dispatch: # Allows manual triggering
+
+permissions:
+  contents: read
     
 env:
   python-version: "3.12"
@@ -35,9 +38,9 @@ jobs:
           echo "Job originally triggered by ${{ github.actor }}"
           exit 1
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Set up Python ${{ env.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.python-version }}
       - name: Check secret access
