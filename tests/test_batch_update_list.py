@@ -484,7 +484,7 @@ async def test_batch_update_list_sender(
         UUID,
         BringItem(itemId="item", spec="", uuid="uuid"),
         BringItemOperation.ADD,
-        sender="installation-id",
+        sender="client-id",
     )
 
     mocked.assert_called_with(
@@ -504,7 +504,7 @@ async def test_batch_update_list_sender(
                     "operation": "TO_PURCHASE",
                 }
             ],
-            "sender": "installation-id",
+            "sender": "client-id",
         },
     )
 
@@ -519,9 +519,9 @@ async def test_item_methods_pass_sender(
 ) -> None:
     """Test the single item methods pass the sender on."""
     await bring.login()
-    await getattr(bring, method)(UUID, "item", sender="installation-id")
+    await getattr(bring, method)(UUID, "item", sender="client-id")
 
     request = mocked.requests[
         ("PUT", URL(f"https://api.getbring.com/rest/v2/bringlists/{UUID}/items"))
     ][-1]
-    assert request.kwargs["json"]["sender"] == "installation-id"
+    assert request.kwargs["json"]["sender"] == "client-id"

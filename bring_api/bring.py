@@ -493,7 +493,7 @@ class Bring:
             required it is recommended to generate a random uuid4.
         sender : str, optional
             Identifies the client making the change, so that it is not notified of
-            its own change. A Home Assistant installation passes its installation id.
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -547,7 +547,7 @@ class Bring:
             The uuid of the item to update.
         sender : str, optional
             Identifies the client making the change, so that it is not notified of
-            its own change. A Home Assistant installation passes its installation id.
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -598,7 +598,7 @@ class Bring:
             referencing its uuid and setting item_name to any nonempty string.
         sender : str, optional
             Identifies the client making the change, so that it is not notified of
-            its own change. A Home Assistant installation passes its installation id.
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -652,7 +652,7 @@ class Bring:
             The uuid of the item you want to complete.
         sender : str, optional
             Identifies the client making the change, so that it is not notified of
-            its own change. A Home Assistant installation passes its installation id.
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -1156,7 +1156,7 @@ class Bring:
             passed as parameter nor is set in the BringItem.
         sender : str, optional
             Identifies the client making the change, so that it is not notified of
-            its own change. A Home Assistant installation passes its installation id.
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -1537,17 +1537,15 @@ class Bring:
                 "Request failed during parsing of request response."
             ) from e
 
-    async def register_push_installation(
-        self, installation_id: str
-    ) -> BringPushConfigResponse:
-        """Register a Home Assistant installation for push and get its MQTT settings.
+    async def register_push_client(self, client_id: str) -> BringPushConfigResponse:
+        """Register a client for push and get its MQTT settings.
 
         Call it again to get a fresh MQTT token before the current one expires.
 
         Parameters
         ----------
-        installation_id : str
-            A random uuid4 identifying the installation, generated once and persisted.
+        client_id : str
+            A random uuid4 identifying this client, generated once and persisted.
 
         Returns
         -------
@@ -1558,15 +1556,14 @@ class Bring:
         Raises
         ------
         BringRequestException
-            If the request fails, e.g. because the installation id is not a uuid.
+            If the request fails, e.g. because the client id is not a uuid.
         BringParseException
             If the parsing of the request response fails.
         BringAuthException
             If the request fails due to invalid or expired authorization token.
 
         """
-        url = self.url / "v2/bringusers" / self.uuid / "homeassistant/installations"
-        url = url / installation_id
+        url = self.url / "v2/bringusers" / self.uuid / "mqttclients" / client_id
 
         try:
             data = BringPushConfigResponse.from_json(
@@ -1581,9 +1578,9 @@ class Bring:
             ) from e
 
         if data.enabled and not (
-            data.endpoint
+            data.brokerEndpoint
             and data.authorizerName
-            and data.clientId
+            and data.mqttClientId
             and data.topicFilter
             and data.token
             and data.expiresAt
@@ -1593,13 +1590,13 @@ class Bring:
             )
         return data
 
-    async def unregister_push_installation(self, installation_id: str) -> None:
-        """Unregister a Home Assistant installation from push.
+    async def unregister_push_client(self, client_id: str) -> None:
+        """Unregister a client from push.
 
         Parameters
         ----------
-        installation_id : str
-            The installation id passed to `register_push_installation`.
+        client_id : str
+            The client id passed to `register_push_client`.
 
         Raises
         ------
@@ -1609,5 +1606,5 @@ class Bring:
             If the request fails due to invalid or expired authorization token.
 
         """
-        url = self.url / "v2/bringusers" / self.uuid / "homeassistant/installations"
-        await self._request("DELETE", url / installation_id)
+        url = self.url / "v2/bringusers" / self.uuid / "mqttclients" / client_id
+        await self._request("DELETE", url)

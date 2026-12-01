@@ -452,7 +452,7 @@ class BringInspirationFiltersResponse(BaseModel):
 
 
 class BringPushMessageType(StrEnum):
-    """Type of a push message sent to a Home Assistant installation."""
+    """Type of a push message."""
 
     LIST_CHANGED = "LIST_CHANGED"
     USER_NOTIFICATION = "USER_NOTIFICATION"
@@ -473,15 +473,15 @@ class BringPushState(StrEnum):
 
 @dataclass(kw_only=True)
 class BringPushConfigResponse(DataClassORJSONMixin):
-    """Push connection settings of a Home Assistant installation.
+    """Push connection settings of a client.
 
     All fields except `enabled` are only set while push is enabled for the user.
     """
 
     enabled: bool
-    endpoint: str | None = None
+    brokerEndpoint: str | None = None
     authorizerName: str | None = None
-    clientId: str | None = None
+    mqttClientId: str | None = None
     topicFilter: str | None = None
     token: str | None = None
     expiresAt: datetime | None = None

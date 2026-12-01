@@ -37,9 +37,9 @@ from bring_api.push import (
 
 CONFIG = BringPushConfigResponse(
     enabled=True,
-    endpoint="prefix-ats.iot.us-east-1.amazonaws.com",
-    authorizerName="bring-homeassistant-authorizer",
-    clientId="ha-installation",
+    brokerEndpoint="prefix-ats.iot.us-east-1.amazonaws.com",
+    authorizerName="bring-mqtt-authorizer",
+    mqttClientId="bring-client",
     topicFilter="bring/users/user/#",
     token="MQTT_TOKEN",
     expiresAt=datetime.now(UTC) + timedelta(hours=24),
@@ -186,12 +186,12 @@ def listener(
 ) -> tuple[BringPushListener, MagicMock, list[BringPushState]]:
     """Create a listener whose registrations return the given results, then cancel."""
     bring = MagicMock()
-    bring.register_push_installation = AsyncMock(
+    bring.register_push_client = AsyncMock(
         side_effect=[*register, asyncio.CancelledError]
     )
     states: list[BringPushState] = []
     return (
-        BringPushListener(bring, "installation", MagicMock(), states.append),
+        BringPushListener(bring, "client", MagicMock(), states.append),
         bring,
         states,
     )
@@ -205,7 +205,7 @@ async def test_listener_disabled(sleep: AsyncMock) -> None:
         await push_listener.run()
 
     assert states == [BringPushState.DISABLED]
-    bring.register_push_installation.assert_awaited_with("installation")
+    bring.register_push_client.assert_awaited_with("client")
     assert sleep.await_args_list == [call(6 * 3600.0)]
 
 
@@ -231,7 +231,7 @@ async def test_listener_token_refresh(sleep: AsyncMock) -> None:
     with pytest.raises(asyncio.CancelledError):
         await push_listener.run()
 
-    assert bring.register_push_installation.await_count == 2
+    assert bring.register_push_client.await_count == 2
     assert states == [
         BringPushState.CONNECTED,
         BringPushState.DISCONNECTED,
@@ -255,7 +255,7 @@ async def test_listener_reconnects_with_same_token(sleep: AsyncMock) -> None:
     ):
         await push_listener.run()
 
-    assert bring.register_push_installation.await_count == 1
+    assert bring.register_push_client.await_count == 1
     assert len(FakeSession.configs) == 5
     assert states == [
         BringPushState.CONNECTED,
@@ -276,7 +276,7 @@ async def test_listener_reconnect_near_expiry_registers(sleep: AsyncMock) -> Non
     with pytest.raises(asyncio.CancelledError):
         await push_listener.run()
 
-    assert bring.register_push_installation.await_count == 2
+    assert bring.register_push_client.await_count == 2
     sleep.assert_not_awaited()
 
 
@@ -292,7 +292,7 @@ async def test_listener_rejected_fresh_token(sleep: AsyncMock) -> None:
     with pytest.raises(asyncio.CancelledError):
         await push_listener.run()
 
-    assert bring.register_push_installation.await_count == 4
+    assert bring.register_push_client.await_count == 4
     # one session per token: a rejected token is never used again
     assert len(FakeSession.configs) == 3
     assert sleep.await_args_list == [call(300.0), call(300.0)]
@@ -309,7 +309,7 @@ async def test_listener_rejected_accepted_token(sleep: AsyncMock) -> None:
     with pytest.raises(asyncio.CancelledError):
         await push_listener.run()
 
-    assert bring.register_push_installation.await_count == 2
+    assert bring.register_push_client.await_count == 2
     assert sleep.await_args_list == [call(1.0), call(1.0)]
 
 
@@ -350,7 +350,7 @@ async def test_session_connects_and_receives(client: MagicMock) -> None:
     await asyncio.sleep(0.05)
 
     client.username_pw_set.assert_called_once_with(
-        username="?x-amz-customauthorizer-name=bring-homeassistant-authorizer",
+        username="?x-amz-customauthorizer-name=bring-mqtt-authorizer",
         password="MQTT_TOKEN",
     )
     client.connect.assert_called_once_with(

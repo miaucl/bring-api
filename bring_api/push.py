@@ -1,7 +1,7 @@
-"""Push messages for Home Assistant installations over MQTT.
+"""Push messages over MQTT.
 
-The Bring! server hands out MQTT settings and a short-lived token per installation
-(see `Bring.register_push_installation`). `BringPushListener` keeps the MQTT
+The Bring! server hands out MQTT settings and a short-lived token per client
+(see `Bring.register_push_client`). `BringPushListener` keeps the MQTT
 connection to AWS IoT Core alive, refreshes the token before it expires, backs off
 on failures and passes parsed messages to a callback.
 """
@@ -46,7 +46,7 @@ PUSH_CONNECT_TIMEOUT: Final = 30.0
 MISC_LOOP_INTERVAL: Final = 1.0
 
 # Refresh the token 10 to 15 minutes before it expires, spread so that
-# installations registered at the same time do not refresh in lockstep.
+# clients registered at the same time do not refresh in lockstep.
 TOKEN_REFRESH_MARGIN: Final = 600.0
 TOKEN_REFRESH_SPREAD: Final = 300.0
 
@@ -101,7 +101,7 @@ def parse_push_message(payload: bytes | str) -> BringPushMessage | None:
 class Backoff:
     """Exponential backoff with full jitter on top of a fixed floor.
 
-    The jitter spreads the reconnects of many installations after a common
+    The jitter spreads the reconnects of many clients after a common
     outage instead of letting them reconnect in lockstep.
     """
 
@@ -167,7 +167,7 @@ class MqttSession:
         Parameters
         ----------
         config : BringPushConfigResponse
-            The connection settings of an enabled installation.
+            The connection settings of an enabled client.
         ssl_context : ssl.SSLContext
             A TLS context offering the ALPN protocol `mqtt`.
         on_subscribed : Callable[[], None]
@@ -193,7 +193,7 @@ class MqttSession:
         """Create the paho client for this session."""
         client = mqtt.Client(
             callback_api_version=CallbackAPIVersion.VERSION2,
-            client_id=self._config.clientId,
+            client_id=self._config.mqttClientId,
             protocol=mqtt.MQTTv5,
             reconnect_on_failure=False,
         )
@@ -234,7 +234,7 @@ class MqttSession:
                     None,
                     partial(
                         self._client.connect,
-                        host=str(self._config.endpoint),
+                        host=str(self._config.brokerEndpoint),
                         port=PUSH_PORT,
                         keepalive=PUSH_KEEPALIVE,
                         clean_start=True,
@@ -418,9 +418,9 @@ class MqttSession:
 
 
 class BringPushListener:
-    """Keep a Home Assistant installation connected to Bring! push messages.
+    """Keep a client connected to Bring! push messages.
 
-    Registers the installation, connects to the MQTT broker, refreshes the token
+    Registers the client, connects to the MQTT broker, refreshes the token
     before it expires and reconnects with jittered exponential backoff. While
     push is not connected, the state tells the caller to poll instead.
     """
@@ -428,7 +428,7 @@ class BringPushListener:
     def __init__(
         self,
         bring: Bring,
-        installation_id: str,
+        client_id: str,
         on_message: Callable[[BringPushMessage], None],
         on_state_change: Callable[[BringPushState], None] | None = None,
     ) -> None:
@@ -438,8 +438,8 @@ class BringPushListener:
         ----------
         bring : Bring
             A logged in Bring instance.
-        installation_id : str
-            A random uuid4 identifying the installation, generated once and persisted.
+        client_id : str
+            A random uuid4 identifying this client, generated once and persisted.
         on_message : Callable[[BringPushMessage], None]
             Called in the event loop with every valid push message.
         on_state_change : Callable[[BringPushState], None], optional
@@ -447,7 +447,7 @@ class BringPushListener:
 
         """
         self._bring = bring
-        self._installation_id = installation_id
+        self._client_id = client_id
         self._on_message = on_message
         self._on_state_change = on_state_change
         self._state = BringPushState.DISCONNECTED
@@ -483,9 +483,7 @@ class BringPushListener:
         not_authorized = 0
         while True:
             try:
-                config = await self._bring.register_push_installation(
-                    self._installation_id
-                )
+                config = await self._bring.register_push_client(self._client_id)
             except BringException as e:
                 delay = REGISTER_BACKOFF.delay(register_failures)
                 register_failures += 1

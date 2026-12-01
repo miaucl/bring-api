@@ -1,4 +1,4 @@
-"""Tests for registering a Home Assistant installation for push."""
+"""Tests for registering a client for push."""
 
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -17,14 +17,11 @@ from bring_api import (
 
 from .conftest import DEFAULT_HEADERS, UUID, load_fixture
 
-INSTALLATION_ID = "11111111-1111-4111-8111-111111111111"
-URL = (
-    f"https://api.getbring.com/rest/v2/bringusers/{UUID}"
-    f"/homeassistant/installations/{INSTALLATION_ID}"
-)
+CLIENT_ID = "11111111-1111-4111-8111-111111111111"
+URL = f"https://api.getbring.com/rest/v2/bringusers/{UUID}/mqttclients/{CLIENT_ID}"
 
 
-async def test_register_push_installation(
+async def test_register_push_client(
     bring: Bring,
     mocked: aioresponses,
     caplog: pytest.LogCaptureFixture,
@@ -36,13 +33,13 @@ async def test_register_push_installation(
     )
     caplog.set_level(logging.DEBUG)
 
-    config = await bring.register_push_installation(INSTALLATION_ID)
+    config = await bring.register_push_client(CLIENT_ID)
 
     assert config == BringPushConfigResponse(
         enabled=True,
-        endpoint="prefix-ats.iot.us-east-1.amazonaws.com",
-        authorizerName="bring-homeassistant-authorizer",
-        clientId=f"ha-{INSTALLATION_ID}",
+        brokerEndpoint="prefix-ats.iot.us-east-1.amazonaws.com",
+        authorizerName="bring-mqtt-authorizer",
+        mqttClientId=f"bring-{CLIENT_ID}",
         topicFilter=f"bring/users/{UUID}/#",
         token="MQTT_TOKEN",
         expiresAt=datetime(2026, 11, 28, 12, 0, 0, 123456, tzinfo=UTC),
@@ -51,7 +48,7 @@ async def test_register_push_installation(
     assert "MQTT_TOKEN" not in caplog.text
 
 
-async def test_register_push_installation_disabled(
+async def test_register_push_client_disabled(
     bring: Bring, mocked: aioresponses
 ) -> None:
     """Test registering while push is disabled for the user."""
@@ -62,21 +59,21 @@ async def test_register_push_installation_disabled(
         body=load_fixture("push_config_disabled_response.json"),
     )
 
-    assert await bring.register_push_installation(
-        INSTALLATION_ID
-    ) == BringPushConfigResponse(enabled=False)
+    assert await bring.register_push_client(CLIENT_ID) == BringPushConfigResponse(
+        enabled=False
+    )
 
 
 @pytest.mark.parametrize(
     "body",
     [
         "not json",
-        '{"enabled": true, "endpoint": "endpoint"}',
-        '{"enabled": true, "endpoint": "e", "authorizerName": "a", "clientId": "c", '
+        '{"enabled": true, "brokerEndpoint": "endpoint"}',
+        '{"enabled": true, "brokerEndpoint": "e", "authorizerName": "a", "mqttClientId": "c", '
         '"topicFilter": "t", "token": "t", "expiresAt": "tomorrow"}',
     ],
 )
-async def test_register_push_installation_parse_exception(
+async def test_register_push_client_parse_exception(
     bring: Bring, mocked: aioresponses, body: str
 ) -> None:
     """Test invalid or incomplete settings raise a parse exception."""
@@ -84,7 +81,7 @@ async def test_register_push_installation_parse_exception(
     mocked.put(URL, status=HTTPStatus.OK, body=body)
 
     with pytest.raises(BringParseException):
-        await bring.register_push_installation(INSTALLATION_ID)
+        await bring.register_push_client(CLIENT_ID)
 
 
 @pytest.mark.parametrize(
@@ -95,7 +92,7 @@ async def test_register_push_installation_parse_exception(
         (HTTPStatus.UNAUTHORIZED, BringAuthException),
     ],
 )
-async def test_register_push_installation_request_exception(
+async def test_register_push_client_request_exception(
     bring: Bring,
     mocked: aioresponses,
     status: HTTPStatus,
@@ -106,20 +103,20 @@ async def test_register_push_installation_request_exception(
     mocked.put(URL, status=status, body="", repeat=True)
 
     with pytest.raises(exception):
-        await bring.register_push_installation(INSTALLATION_ID)
+        await bring.register_push_client(CLIENT_ID)
 
 
-async def test_unregister_push_installation(bring: Bring, mocked: aioresponses) -> None:
-    """Test unregistering an installation."""
+async def test_unregister_push_client(bring: Bring, mocked: aioresponses) -> None:
+    """Test unregistering a client."""
     await bring.login()
     mocked.delete(URL, status=HTTPStatus.NO_CONTENT)
 
-    await bring.unregister_push_installation(INSTALLATION_ID)
+    await bring.unregister_push_client(CLIENT_ID)
 
     mocked.assert_called_with(URL, method="DELETE", headers=DEFAULT_HEADERS)
 
 
-async def test_unregister_push_installation_request_exception(
+async def test_unregister_push_client_request_exception(
     bring: Bring, mocked: aioresponses
 ) -> None:
     """Test request exceptions when unregistering."""
@@ -127,4 +124,4 @@ async def test_unregister_push_installation_request_exception(
     mocked.delete(URL, status=HTTPStatus.FORBIDDEN)
 
     with pytest.raises(BringRequestException):
-        await bring.unregister_push_installation(INSTALLATION_ID)
+        await bring.unregister_push_client(CLIENT_ID)
