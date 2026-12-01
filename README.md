@@ -39,7 +39,7 @@ Available as integration in [Home Assistant](https://www.home-assistant.io/integ
 
 ## Documentation
 
-See below for usage examples. See [Exceptions](#exceptions) for API-specific exceptions and mitigation strategies for common exceptions.
+See below for usage examples and [Push updates over MQTT](#push-updates-over-mqtt) for receiving list changes as they happen. See [Exceptions](#exceptions) for API-specific exceptions and mitigation strategies for common exceptions.
 
 ## Usage Example
 
@@ -207,6 +207,55 @@ await bring.batch_update_list(
   item,
   BringItemOperation.ADD)  
 ```
+
+## Push updates over MQTT
+
+Instead of polling, a client can receive list changes as they happen. The Bring! server hands out MQTT broker settings and a short-lived token per client, and `BringPushListener` keeps the connection alive: it registers the client, connects to the broker, refreshes the token before it expires and reconnects with jittered exponential backoff. Push is optional and sits next to the polling methods, which stay unchanged.
+
+Push is switched on gradually per user on the server side. Until it is on for a user, the listener reports `BringPushState.DISABLED`, asks again every few hours and the client keeps polling as before.
+
+```python
+import asyncio
+import uuid
+
+from bring_api import (
+  Bring,
+  BringListChangedMessage,
+  BringPushListener,
+  BringPushMessage,
+  BringPushState,
+  BringUserNotificationMessage,
+)
+
+# Generate once and persist, e.g. in your config; it identifies this client
+CLIENT_ID = str(uuid.uuid4())
+
+def on_message(message: BringPushMessage) -> None:
+  if isinstance(message, BringListChangedMessage):
+    print(f"list {message.listUuid} changed, refresh it")
+  elif isinstance(message, BringUserNotificationMessage):
+    print(f"{message.senderName}: {message.notificationType} on {message.listName}")
+
+def on_state_change(state: BringPushState) -> None:
+  # CONNECTED: rely on push, poll rarely as a safety net
+  # DISCONNECTED or DISABLED: poll as usual
+  print(f"push is {state}")
+
+async def listen(bring: Bring) -> None:
+  listener = BringPushListener(bring, CLIENT_ID, on_message, on_state_change)
+  task = asyncio.create_task(listener.run())
+  ...
+  task.cancel()  # stops the listener and closes the connection
+```
+
+Messages are callbacks in the event loop:
+
+- `BringListChangedMessage`: items on a list were added, completed, removed or changed. Fetch that list again.
+- `BringUserNotificationMessage`: a list member sent a notification (e.g. "going shopping") to the other members of the list.
+
+To avoid reacting to your own changes, pass the client id as `sender` when writing, e.g. `await bring.save_item(list_uuid, "Milk", sender=CLIENT_ID)`. The server then does not echo the change back to this client.
+
+When the client is removed for good, unregister it with `await bring.unregister_push_client(CLIENT_ID)`.
 
 ## Exceptions
 
