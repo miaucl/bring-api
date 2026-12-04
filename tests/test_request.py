@@ -11,7 +11,7 @@ from yarl import URL
 
 from bring_api import Bring, BringAuthException, BringRequestException
 
-from .conftest import DEFAULT_HEADERS, load_fixture
+from .conftest import DEFAULT_HEADERS, UUID, load_fixture
 
 
 @pytest.mark.parametrize(
@@ -116,3 +116,21 @@ async def test_bad_gateway_retry(mocked: aioresponses, bring: Bring) -> None:
     )
 
     assert len(mocked._responses) == 2
+
+
+async def test_base_url(session: aiohttp.ClientSession, mocked: aioresponses) -> None:
+    """Test requests go to an overridden base url."""
+    bring = Bring(
+        session,
+        "EMAIL",
+        "PASSWORD",
+        base_url="https://bring.example/rest/",
+    )
+    bring.uuid = UUID
+    mocked.get(
+        f"https://bring.example/rest/bringusers/{UUID}/lists",
+        status=HTTPStatus.OK,
+        body=load_fixture("load_lists_response.json"),
+    )
+
+    assert (await bring.load_lists()).lists
