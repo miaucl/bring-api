@@ -17,6 +17,7 @@ import pytest
 from bring_api import (
     BringListChangedMessage,
     BringNotificationType,
+    BringParseException,
     BringPushConfigResponse,
     BringPushListener,
     BringPushMessage,
@@ -32,6 +33,7 @@ from bring_api.push import (
     Backoff,
     MqttSession,
     SessionEnd,
+    supports_socket_callbacks,
     token_refresh_delay,
 )
 
@@ -87,7 +89,11 @@ CONFIG = BringPushConfigResponse(
         (
             b'{"v":"1","type":"USER_NOTIFICATION","listUuid":"list",'
             b'"notificationType":"NEW_NOTIFICATION","senderPublicUuid":"sender"}',
-            None,
+            BringUserNotificationMessage(
+                listUuid="list",
+                notificationType="NEW_NOTIFICATION",
+                senderPublicUuid="sender",
+            ),
         ),
     ],
 )
@@ -138,6 +144,23 @@ def test_token_refresh_delay(valid_for: timedelta, rand: float, delay: float) ->
         assert token_refresh_delay(now + valid_for, now) == delay
 
 
+def test_token_refresh_delay_naive_expiry() -> None:
+    """Test a naive expiry is taken as UTC."""
+    now = datetime(2026, 11, 27, tzinfo=UTC)
+    with patch("bring_api.push.random.random", return_value=0.0):
+        assert token_refresh_delay(datetime(2026, 11, 28), now) == 24 * 3600 - 600
+
+
+def test_supports_socket_callbacks() -> None:
+    """Test a loop that cannot watch sockets, like Windows' ProactorEventLoop, is detected."""
+    loop = MagicMock()
+    assert supports_socket_callbacks(loop)
+    loop.remove_reader.assert_called_once()
+
+    loop.add_reader.side_effect = NotImplementedError
+    assert not supports_socket_callbacks(loop)
+
+
 class FakeSession:
     """Scripted MQTT session: each run returns the next (end, subscribed) pair."""
 
@@ -177,6 +200,7 @@ def mock_sleep() -> Generator[AsyncMock]:
         patch("bring_api.push.asyncio.sleep") as sleep,
         patch("bring_api.push.MqttSession", FakeSession),
         patch("bring_api.push.random.random", return_value=0.0),
+        patch("bring_api.push.supports_socket_callbacks", return_value=True),
     ):
         yield sleep
 
@@ -221,6 +245,43 @@ async def test_listener_registration_failure(sleep: AsyncMock) -> None:
     assert states == []
     assert push_listener.state is BringPushState.DISCONNECTED
     assert sleep.await_args_list == [call(30.0), call(30.0), call(30.0)]
+
+
+async def test_listener_incomplete_config(
+    sleep: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test an enabled config without expiry or a parse error backs off and is logged as warning."""
+    push_listener, bring, _ = listener(
+        [replace(CONFIG, expiresAt=None), BringParseException("incomplete")]
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await push_listener.run()
+
+    assert len(FakeSession.configs) == 0
+    assert sleep.await_args_list == [call(30.0), call(30.0)]
+    assert [
+        r.levelname for r in caplog.records if "registration failed" in r.message
+    ] == [
+        "WARNING",
+        "WARNING",
+    ]
+
+
+async def test_listener_without_socket_support() -> None:
+    """Test a loop that cannot watch sockets reports DISABLED and never registers."""
+    push_listener, bring, states = listener([])
+
+    with patch("bring_api.push.supports_socket_callbacks", return_value=False):
+        task = asyncio.create_task(push_listener.run())
+        await asyncio.sleep(0.01)
+
+    assert states == [BringPushState.DISABLED]
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    bring.register_push_client.assert_not_awaited()
 
 
 async def test_listener_token_refresh(sleep: AsyncMock) -> None:
@@ -401,6 +462,19 @@ async def test_session_refresh_due_disconnects(client: MagicMock) -> None:
     client.loop_write.assert_called_once()
 
 
+async def test_session_close_error_keeps_cancellation(client: MagicMock) -> None:
+    """Test a failing DISCONNECT flush does not replace the cancellation."""
+    client.loop_write.side_effect = OSError("half closed")
+    task = asyncio.create_task(session().run(3600))
+    await asyncio.sleep(0.01)
+    client.is_connected.return_value = True
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    client.loop_write.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("value", "end"),
     [
@@ -474,6 +548,8 @@ async def test_session_keepalive_failure(client: MagicMock) -> None:
 
 async def test_session_socket_callbacks(client: MagicMock) -> None:
     """Test the socket opened in the executor is served by the event loop."""
+    if not supports_socket_callbacks(asyncio.get_running_loop()):
+        pytest.skip("The event loop cannot watch sockets (Windows ProactorEventLoop)")
     local, remote = socket.socketpair()
     loop_thread = threading.get_ident()
     connect_threads: list[int] = []

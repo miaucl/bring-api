@@ -212,8 +212,6 @@ await bring.batch_update_list(
 
 Instead of polling, a client can receive list changes as they happen. The Bring! server hands out MQTT broker settings and a short-lived token per client, and `BringPushListener` keeps the connection alive: it registers the client, connects to the broker, refreshes the token before it expires and reconnects with jittered exponential backoff. Push is optional and sits next to the polling methods, which stay unchanged.
 
-Push is switched on gradually per user on the server side. Until it is on for a user, the listener reports `BringPushState.DISABLED`, asks again every few hours and the client keeps polling as before.
-
 ```python
 import asyncio
 import uuid

@@ -1,12 +1,25 @@
 """Smoke test for bring-api."""
 
+import asyncio
+from contextlib import suppress
+from http import HTTPStatus
 import logging
 import uuid
 
+from aiohttp import ClientResponseError
 from dotenv import load_dotenv
+import pytest
 
+from bring_api import BringPushListener, BringRequestException
 from bring_api.bring import Bring
-from bring_api.types import BringItemOperation, BringList, BringNotificationType
+from bring_api.types import (
+    BringItemOperation,
+    BringList,
+    BringListChangedMessage,
+    BringNotificationType,
+    BringPushMessage,
+    BringPushState,
+)
 
 load_dotenv()
 
@@ -197,3 +210,50 @@ class TestMethods:
         await bring.set_list_article_language(test_list.listUuid, "es-ES")
         await bring.get_list(test_list.listUuid)
         await bring.set_list_article_language(test_list.listUuid, "de-DE")
+
+    async def test_push(self, bring: Bring, test_list: BringList) -> None:
+        """Test a list change arrives over MQTT push, once push is live for the account."""
+        client_id = str(uuid.uuid4())
+        try:
+            config = await bring.register_push_client(client_id)
+        except BringRequestException as e:
+            cause = e.__cause__
+            if (
+                isinstance(cause, ClientResponseError)
+                and cause.status == HTTPStatus.NOT_FOUND
+            ):
+                pytest.skip("Push registration is not available on the server yet")
+            raise
+        if not config.enabled:
+            await bring.unregister_push_client(client_id)
+            pytest.skip("Push is not enabled for this account")
+
+        connected = asyncio.Event()
+        changed = asyncio.Event()
+
+        def on_message(message: BringPushMessage) -> None:
+            if (
+                isinstance(message, BringListChangedMessage)
+                and message.listUuid == test_list.listUuid
+            ):
+                changed.set()
+
+        def on_state_change(state: BringPushState) -> None:
+            if state is BringPushState.CONNECTED:
+                connected.set()
+
+        listener = BringPushListener(bring, client_id, on_message, on_state_change)
+        task = asyncio.create_task(listener.run())
+        try:
+            async with asyncio.timeout(60):
+                await connected.wait()
+            # Without a sender the change is pushed to this client too
+            await bring.save_item(test_list.listUuid, "Milch")
+            async with asyncio.timeout(30):
+                await changed.wait()
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            await bring.remove_item(test_list.listUuid, "Milch")
+            await bring.unregister_push_client(client_id)

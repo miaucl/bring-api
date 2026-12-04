@@ -14,6 +14,7 @@ from enum import StrEnum
 from functools import partial
 import logging
 import random
+import socket
 import ssl
 import threading
 from typing import Any, Final
@@ -26,7 +27,7 @@ from paho.mqtt.properties import Properties
 from paho.mqtt.reasoncodes import ReasonCode
 
 from .bring import Bring
-from .exceptions import BringException
+from .exceptions import BringException, BringParseException
 from .types import (
     BringListChangedMessage,
     BringPushConfigResponse,
@@ -43,7 +44,9 @@ PUSH_PORT: Final = 443
 PUSH_ALPN_PROTOCOL: Final = "mqtt"
 PUSH_KEEPALIVE: Final = 60
 PUSH_CONNECT_TIMEOUT: Final = 30.0
-MISC_LOOP_INTERVAL: Final = 1.0
+# IoT Core drops a client after 1.5 x keepalive without a packet, so check the keepalive
+# often enough that the ping goes out well before that (worst case 75 of 90 seconds).
+MISC_LOOP_INTERVAL: Final = PUSH_KEEPALIVE / 4
 
 # Refresh the token 10 to 15 minutes before it expires, spread so that
 # clients registered at the same time do not refresh in lockstep.
@@ -55,6 +58,7 @@ DISABLED_RECHECK_SPREAD: Final = 3600.0
 
 # CONNACK/DISCONNECT reason codes for a rejected token. Every connect attempt with
 # a token invokes the server's custom authorizer, so a rejected token is never retried.
+# 134 = Bad user name or password, 135 = Not authorized.
 NOT_AUTHORIZED_REASON_CODES: Final = frozenset({134, 135})
 
 _MESSAGE_TYPES: Final[dict[str, type[BringPushMessage]]] = {
@@ -122,9 +126,29 @@ NOT_AUTHORIZED_BACKOFF: Final = Backoff(floor=300.0, base=900.0, cap=6 * 3600.0)
 
 
 def token_refresh_delay(expires_at: datetime, now: datetime) -> float:
-    """Seconds until the token should be refreshed, never negative."""
+    """Seconds until the token should be refreshed, never negative.
+
+    A naive `expires_at` is taken as UTC.
+    """
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
     margin = TOKEN_REFRESH_MARGIN + random.random() * TOKEN_REFRESH_SPREAD
     return max(0.0, (expires_at - now).total_seconds() - margin)
+
+
+def supports_socket_callbacks(loop: asyncio.AbstractEventLoop) -> bool:
+    """Whether the event loop can watch sockets, which Windows' ProactorEventLoop cannot."""
+    sock, peer = socket.socketpair()
+    try:
+        loop.add_reader(sock, lambda: None)
+    except NotImplementedError:
+        return False
+    else:
+        loop.remove_reader(sock)
+        return True
+    finally:
+        sock.close()
+        peer.close()
 
 
 def disabled_recheck_delay() -> float:
@@ -409,9 +433,13 @@ class MqttSession:
             timer.cancel()
         self._timers.clear()
         if self._client.is_connected():
-            self._client.disconnect()
-            # Flush the DISCONNECT packet, paho closes the socket after sending it.
-            self._client.loop_write()
+            # Runs in a finally, so an error here must not replace a CancelledError.
+            try:
+                self._client.disconnect()
+                # Flush the DISCONNECT packet, paho closes the socket after sending it.
+                self._client.loop_write()
+            except Exception:
+                _LOGGER.debug("Cannot send DISCONNECT to push broker", exc_info=True)
         if (sock := self._sock) is not None:
             self._remove_socket(sock)
             sock.close()
@@ -451,7 +479,6 @@ class BringPushListener:
         self._on_message = on_message
         self._on_state_change = on_state_change
         self._state = BringPushState.DISCONNECTED
-        self._ssl_context: ssl.SSLContext | None = None
 
     @property
     def state(self) -> BringPushState:
@@ -475,30 +502,46 @@ class BringPushListener:
             When the task running the listener is cancelled.
 
         """
-        if self._ssl_context is None:
-            self._ssl_context = await asyncio.get_running_loop().run_in_executor(
-                None, create_ssl_context
+        loop = asyncio.get_running_loop()
+        if not supports_socket_callbacks(loop):
+            _LOGGER.warning(
+                "Bring! push is not available on %s, keep polling",
+                type(loop).__name__,
             )
+            self._set_state(BringPushState.DISABLED)
+            await loop.create_future()
+        ssl_context = await loop.run_in_executor(None, create_ssl_context)
         register_failures = 0
         not_authorized = 0
         while True:
             try:
                 config = await self._bring.register_push_client(self._client_id)
+                if config.enabled and config.expiresAt is None:
+                    raise BringParseException(
+                        "Push is enabled but the token has no expiry."
+                    )
             except BringException as e:
                 delay = REGISTER_BACKOFF.delay(register_failures)
                 register_failures += 1
-                _LOGGER.debug("Push registration failed, retry in %.0fs: %s", delay, e)
+                # A parse error means the server sent something unexpected, not a network blip.
+                log = (
+                    _LOGGER.warning
+                    if isinstance(e, BringParseException)
+                    else _LOGGER.debug
+                )
+                log("Push registration failed, retry in %.0fs: %s", delay, e)
                 self._set_state(BringPushState.DISCONNECTED)
                 await asyncio.sleep(delay)
                 continue
             register_failures = 0
 
-            if not config.enabled:
+            # expiresAt is always set when enabled (checked above), the test narrows its type.
+            if not config.enabled or config.expiresAt is None:
                 self._set_state(BringPushState.DISABLED)
                 await asyncio.sleep(disabled_recheck_delay())
                 continue
 
-            if await self._stay_connected(config):
+            if await self._stay_connected(config, config.expiresAt, ssl_context):
                 not_authorized = 0
                 continue
 
@@ -510,7 +553,12 @@ class BringPushListener:
             )
             await asyncio.sleep(delay)
 
-    async def _stay_connected(self, config: BringPushConfigResponse) -> bool:
+    async def _stay_connected(
+        self,
+        config: BringPushConfigResponse,
+        expires_at: datetime,
+        ssl_context: ssl.SSLContext,
+    ) -> bool:
         """Connect and reconnect with one token until it has to be replaced.
 
         Returns
@@ -520,16 +568,14 @@ class BringPushListener:
             requires a long backoff before registering again.
 
         """
-        if config.expiresAt is None or self._ssl_context is None:
-            raise RuntimeError("Push config incomplete")
         token_accepted = False
         reconnects = 0
-        refresh_in = token_refresh_delay(config.expiresAt, datetime.now(UTC))
+        refresh_in = token_refresh_delay(expires_at, datetime.now(UTC))
         refresh_at = asyncio.get_running_loop().time() + refresh_in
         while True:
             session = MqttSession(
                 config,
-                self._ssl_context,
+                ssl_context,
                 on_subscribed=partial(self._set_state, BringPushState.CONNECTED),
                 on_message=self._on_message,
             )

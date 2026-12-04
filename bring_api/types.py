@@ -501,9 +501,12 @@ class BringListChangedMessage(BringPushMessage):
 
 @dataclass(kw_only=True)
 class BringUserNotificationMessage(BringPushMessage):
-    """A list member sent a notification to the other members of a list."""
+    """A list member sent a notification to the other members of a list.
 
-    notificationType: BringNotificationType
+    A notification type this version does not know yet is kept as a plain string.
+    """
+
+    notificationType: BringNotificationType | str
     senderPublicUuid: str
     senderName: str | None = None
     listName: str | None = None
