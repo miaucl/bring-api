@@ -50,6 +50,7 @@ from .types import (
     BringListResponse,
     BringNotificationsConfigType,
     BringNotificationType,
+    BringPushConfigResponse,
     BringSyncCurrentUserResponse,
     BringTemplate,
     BringUserSettingsResponse,
@@ -66,9 +67,26 @@ class Bring:
     """Unofficial Bring API interface."""
 
     def __init__(
-        self, session: aiohttp.ClientSession, mail: str, password: str
+        self,
+        session: aiohttp.ClientSession,
+        mail: str,
+        password: str,
+        base_url: str = API_BASE_URL,
     ) -> None:
-        """Init function for Bring API."""
+        """Init function for Bring API.
+
+        Parameters
+        ----------
+        session : aiohttp.ClientSession
+            The aiohttp session used for all requests.
+        mail : str
+            The e-mail address of the Bring! account.
+        password : str
+            The password of the Bring! account.
+        base_url : str, optional
+            The base url of the Bring! REST API, e.g. to target a test environment.
+
+        """
         self._session = session
 
         self.mail = mail
@@ -81,7 +99,7 @@ class Bring:
         self.__translations: dict[str, dict[str, str]] = {}
         self.uuid: str = ""
 
-        self.url = URL(API_BASE_URL)
+        self.url = URL(base_url)
 
         self.headers = DEFAULT_HEADERS.copy()
 
@@ -114,9 +132,14 @@ class Bring:
         method: str,
         url: URL,
         retry: bool = False,
+        *,
+        sensitive: bool = False,
         **kwargs: Any,
     ) -> str:
-        """Handle request and ensure valid auth token."""
+        """Handle request and ensure valid auth token.
+
+        A `sensitive` response is not logged on success, as it contains credentials.
+        """
         headers = self.headers.copy()
         if self._token_expired and self.__refresh_token:
             await self.retrieve_new_access_token()
@@ -126,7 +149,12 @@ class Bring:
 
         try:
             r = await self._session.request(method, url, headers=headers, **kwargs)
-            _LOGGER.debug("Response from %s [%s]: %s", url, r.status, await r.text())
+            _LOGGER.debug(
+                "Response from %s [%s]: %s",
+                url,
+                r.status,
+                "" if sensitive and r.ok else await r.text(),
+            )
 
             if r.status == HTTPStatus.UNAUTHORIZED:
                 try:
@@ -142,7 +170,9 @@ class Bring:
                     if not retry:
                         _LOGGER.debug("Access token invalidated, retrying request")
                         self._expires_at = 0
-                        return await self._request(method, url, retry=True, **kwargs)
+                        return await self._request(
+                            method, url, retry=True, sensitive=sensitive, **kwargs
+                        )
 
                 raise BringAuthException(
                     "Request failed due to authorization failure, "
@@ -159,7 +189,9 @@ class Bring:
                 and not retry
             ):
                 await asyncio.sleep(delay=randint(1, 5000) / 1000)
-                return await self._request(method, url, retry=True, **kwargs)
+                return await self._request(
+                    method, url, retry=True, sensitive=sensitive, **kwargs
+                )
 
             r.raise_for_status()
 
@@ -187,7 +219,9 @@ class Bring:
                 return self._site_cache[etag]
             except KeyError:
                 self._etag.pop(str(url), None)
-                return await self._request(method, url, retry=True, **kwargs)
+                return await self._request(
+                    method, url, retry=True, sensitive=sensitive, **kwargs
+                )
         else:
             response = await r.text()
 
@@ -441,6 +475,8 @@ class Bring:
         item_name: str,
         specification: str = "",
         item_uuid: str | None = None,
+        *,
+        sender: str = "",
     ) -> None:
         """Save an item to a shopping list.
 
@@ -455,6 +491,9 @@ class Bring:
         item_uuid : str, optional
             The uuid for the item to add. If a unique identifier is
             required it is recommended to generate a random uuid4.
+        sender : str, optional
+            Identifies the client making the change, so that it is not notified of
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -464,7 +503,9 @@ class Bring:
         """
         data = BringItem(itemId=item_name, spec=specification, uuid=item_uuid)
         try:
-            await self.batch_update_list(list_uuid, data, BringItemOperation.ADD)
+            await self.batch_update_list(
+                list_uuid, data, BringItemOperation.ADD, sender=sender
+            )
         except BringRequestException as e:
             _LOGGER.debug(
                 "Exception: Cannot save item %s (%s) to list %s:",
@@ -484,6 +525,8 @@ class Bring:
         item_name: str,
         specification: str = "",
         item_uuid: str | None = None,
+        *,
+        sender: str = "",
     ) -> None:
         """Update an existing list item.
 
@@ -502,6 +545,9 @@ class Bring:
             The details you want to update on the item.
         item_uuid : str, optional
             The uuid of the item to update.
+        sender : str, optional
+            Identifies the client making the change, so that it is not notified of
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -515,7 +561,9 @@ class Bring:
             uuid=item_uuid,
         )
         try:
-            await self.batch_update_list(list_uuid, data, BringItemOperation.ADD)
+            await self.batch_update_list(
+                list_uuid, data, BringItemOperation.ADD, sender=sender
+            )
         except BringRequestException as e:
             _LOGGER.debug(
                 "Exception: Cannot update item %s (%s) to list %s:",
@@ -530,7 +578,12 @@ class Bring:
             ) from e
 
     async def remove_item(
-        self, list_uuid: str, item_name: str, item_uuid: str | None = None
+        self,
+        list_uuid: str,
+        item_name: str,
+        item_uuid: str | None = None,
+        *,
+        sender: str = "",
     ) -> None:
         """Remove an item from a shopping list.
 
@@ -543,6 +596,9 @@ class Bring:
         item_uuid : str, optional
             The uuid of the item you want to remove. The item to remove can be remove by only
             referencing its uuid and setting item_name to any nonempty string.
+        sender : str, optional
+            Identifies the client making the change, so that it is not notified of
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -556,7 +612,9 @@ class Bring:
             uuid=item_uuid,
         )
         try:
-            await self.batch_update_list(list_uuid, data, BringItemOperation.REMOVE)
+            await self.batch_update_list(
+                list_uuid, data, BringItemOperation.REMOVE, sender=sender
+            )
         except BringRequestException as e:
             _LOGGER.debug(
                 "Exception: Cannot delete item %s from list %s:",
@@ -575,6 +633,8 @@ class Bring:
         item_name: str,
         specification: str = "",
         item_uuid: str | None = None,
+        *,
+        sender: str = "",
     ) -> None:
         """Complete an item from a shopping list. This will add it to recent items.
 
@@ -590,6 +650,9 @@ class Bring:
             The details you want to update on the item.
         item_uuid : str, optional
             The uuid of the item you want to complete.
+        sender : str, optional
+            Identifies the client making the change, so that it is not notified of
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -603,7 +666,9 @@ class Bring:
             uuid=item_uuid,
         )
         try:
-            await self.batch_update_list(list_uuid, data, BringItemOperation.COMPLETE)
+            await self.batch_update_list(
+                list_uuid, data, BringItemOperation.COMPLETE, sender=sender
+            )
         except BringRequestException as e:
             _LOGGER.debug(
                 "Exception: Cannot complete item %s in list %s:",
@@ -1074,6 +1139,8 @@ class Bring:
         list_uuid: str,
         items: BringItem | list[BringItem] | list[dict[str, str]],
         operation: BringItemOperation | None = None,
+        *,
+        sender: str = "",
     ) -> None:
         """Batch update items on a shopping list.
 
@@ -1088,6 +1155,9 @@ class Bring:
             Parameter can be ommited, and the BringItem key 'operation' can be set to TO_PURCHASE,
             TO_RECENTLY or REMOVE. Defaults to BringItemOperation.ADD if operation is neither
             passed as parameter nor is set in the BringItem.
+        sender : str, optional
+            Identifies the client making the change, so that it is not notified of
+            its own change. A push client passes its client id.
 
         Raises
         ------
@@ -1123,7 +1193,7 @@ class Bring:
                 }
                 for item in items
             ],
-            "sender": "",
+            "sender": sender,
         }
         url = self.url / "v2/bringlists" / list_uuid / "items"
         await self._request("PUT", url, json=json_data)
@@ -1467,3 +1537,75 @@ class Bring:
             raise BringParseException(
                 "Request failed during parsing of request response."
             ) from e
+
+    async def register_push_client(self, client_id: str) -> BringPushConfigResponse:
+        """Register a client for push and get its MQTT settings.
+
+        Call it again to get a fresh MQTT token before the current one expires.
+
+        Parameters
+        ----------
+        client_id : str
+            A random uuid4 identifying this client, generated once and persisted.
+
+        Returns
+        -------
+        BringPushConfigResponse
+            The MQTT connection settings, or `enabled=False` if push is not
+            enabled for the user.
+
+        Raises
+        ------
+        BringRequestException
+            If the request fails, e.g. because the client id is not a uuid.
+        BringParseException
+            If the parsing of the request response fails.
+        BringAuthException
+            If the request fails due to invalid or expired authorization token.
+
+        """
+        url = self.url / "v2/bringusers" / self.uuid / "mqttclients" / client_id
+
+        try:
+            data = BringPushConfigResponse.from_json(
+                await self._request("PUT", url, sensitive=True)
+            )
+        except MissingField as e:
+            raise BringMissingFieldException(e) from e
+        except (JSONDecodeError, ValueError) as e:
+            _LOGGER.debug("Exception: Cannot parse response:", exc_info=True)
+            raise BringParseException(
+                "Request failed during parsing of request response."
+            ) from e
+
+        if data.enabled and not (
+            data.brokerEndpoint
+            and data.authorizerName
+            and data.mqttClientId
+            and data.topicFilter
+            and data.token
+            and data.expiresAt
+        ):
+            raise BringParseException(
+                "Push is enabled but the connection settings are incomplete."
+            )
+        return data
+
+    async def unregister_push_client(self, client_id: str) -> None:
+        """Unregister a client from push.
+
+        Parameters
+        ----------
+        client_id : str
+            The client id passed to `register_push_client`.
+
+        Raises
+        ------
+        BringRequestException
+            If the request fails.
+        BringAuthException
+            If the request fails due to invalid or expired authorization token.
+
+        """
+        url = self.url / "v2/bringusers" / self.uuid / "mqttclients" / client_id
+        await self._request("DELETE", url)
