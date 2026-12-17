@@ -9,7 +9,7 @@ import logging
 import os
 from random import randint
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
 from mashumaro.exceptions import MissingField
@@ -845,7 +845,7 @@ class Bring:
             f"articles.{locale}.json",
         )
         with open(path, encoding="UTF-8") as f:
-            dictionary_from_file = json.load(f)
+            dictionary_from_file = cast("dict[str, str]", json.load(f))
 
         return dictionary_from_file
 

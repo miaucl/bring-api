@@ -67,12 +67,12 @@ _MESSAGE_TYPES: Final[dict[str, type[BringPushMessage]]] = {
 }
 
 
-def parse_push_message(payload: bytes | str) -> BringPushMessage | None:
+def parse_push_message(payload: bytes | bytearray | str) -> BringPushMessage | None:
     """Parse an MQTT payload into a push message.
 
     Parameters
     ----------
-    payload : bytes or str
+    payload : bytes, bytearray or str
         The JSON payload of the MQTT message.
 
     Returns
