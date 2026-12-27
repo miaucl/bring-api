@@ -6,7 +6,13 @@
       {
         "uuid": "43bdd5a2-740a-4230-8b27-d0bbde886da7",
         "specification": "grün",
-        "itemId": "Paprika"
+        "itemId": "Paprika",
+        "attributes": [
+          {
+            "type": "PURCHASE_CONDITIONS",
+            "content": {}
+          }
+        ]
       },
       {
         "uuid": "2de9d1c0-c211-4129-b6c5-c1260c3fc735",
