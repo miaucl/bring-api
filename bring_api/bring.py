@@ -44,6 +44,8 @@ from .types import (
     BringInspirationFiltersResponse,
     BringInspirationsResponse,
     BringItem,
+    BringItemAttributeChange,
+    BringItemLabel,
     BringItemOperation,
     BringItemsResponse,
     BringListItemsDetailsResponse,
@@ -1134,10 +1136,63 @@ class Bring:
                 "Request failed during parsing of request response."
             ) from e
 
+    async def set_item_label(
+        self,
+        list_uuid: str,
+        item_uuid: str,
+        label: BringItemLabel,
+        enabled: bool,
+        *,
+        sender: str = "",
+    ) -> None:
+        """Set or clear a native label on an open item by UUID.
+
+        The other purchase conditions are preserved. Raise BringRequestException
+        if the item is absent or the requested label state cannot be verified.
+        """
+        label = BringItemLabel(label)
+        current = await self.get_list(list_uuid)
+        item = next(
+            (item for item in current.items.purchase if item.uuid == item_uuid),
+            None,
+        )
+        if item is None:
+            raise BringRequestException("Open shopping list item not found.")
+
+        conditions = item.purchase_conditions
+        if conditions[label] == enabled:
+            return
+
+        conditions[label] = enabled
+        change: BringItemAttributeChange = {
+            "itemId": item.itemId,
+            "uuid": item.uuid,
+            "operation": BringItemOperation.ATTRIBUTE_UPDATE,
+            "timestamp": time.time(),
+            "attribute": {
+                "type": "PURCHASE_CONDITIONS",
+                "content": {key.value: value for key, value in conditions.items()},
+            },
+        }
+        await self.batch_update_list(list_uuid, [change], sender=sender)
+
+        updated = await self.get_list(list_uuid)
+        saved = next(
+            (item for item in updated.items.purchase if item.uuid == item_uuid),
+            None,
+        )
+        if saved is None or saved.purchase_conditions[label] != enabled:
+            raise BringRequestException(
+                "Could not verify the shopping list item label."
+            )
+
     async def batch_update_list(
         self,
         list_uuid: str,
-        items: BringItem | list[BringItem] | list[dict[str, str]],
+        items: BringItem
+        | list[BringItem]
+        | list[BringItemAttributeChange]
+        | list[dict[str, str]],
         operation: BringItemOperation | None = None,
         *,
         sender: str = "",

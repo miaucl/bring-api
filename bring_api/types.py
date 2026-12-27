@@ -53,6 +53,14 @@ class BringItemOperation(StrEnum):
     ATTRIBUTE_UPDATE = "ATTRIBUTE_UPDATE"
 
 
+class BringItemLabel(StrEnum):
+    """Native purchase-condition labels for shopping list items."""
+
+    URGENT = "urgent"
+    CONVENIENT = "convenient"
+    DISCOUNTED = "discounted"
+
+
 class Status(StrEnum):
     """List status."""
 
@@ -122,6 +130,23 @@ class BringPurchase(DataClassORJSONMixin):
     itemId: str
     specification: str
     attributes: list[Attribute] = field(default_factory=list)
+
+    @property
+    def purchase_conditions(self) -> dict[BringItemLabel, bool]:
+        """Get the three native labels, defaulting absent flags to false."""
+        conditions = next(
+            (
+                attribute.content
+                for attribute in self.attributes
+                if attribute.type == "PURCHASE_CONDITIONS"
+            ),
+            Content(),
+        )
+        return {
+            BringItemLabel.URGENT: bool(conditions.urgent),
+            BringItemLabel.CONVENIENT: bool(conditions.convenient),
+            BringItemLabel.DISCOUNTED: bool(conditions.discounted),
+        }
 
 
 @dataclass(kw_only=True)
@@ -287,6 +312,16 @@ class BringItem(TypedDict):
         ]
     ]
     attribute: NotRequired[BringAttribute]
+
+
+class BringItemAttributeChange(TypedDict):
+    """An attribute-only change to an existing shopping list item."""
+
+    itemId: str
+    uuid: str
+    operation: BringItemOperation
+    timestamp: float
+    attribute: BringAttribute
 
 
 @dataclass(kw_only=True)
